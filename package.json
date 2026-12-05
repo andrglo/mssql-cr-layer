@@ -1,6 +1,6 @@
 {
   "name": "mssql-cr-layer",
-  "version": "3.0.15",
+  "version": "3.0.16",
   "description": "A MS SQL Server interface layer for common requests",
   "repository": "andrglo/mssql-cr-layer",
   "author": {
@@ -23,7 +23,7 @@
     "chai": "^6.2.1",
     "eslint": "^10.4.0",
     "globals": "^17.0.0",
-    "mocha": "^11.7.5"
+    "mocha": "^12.0.3"
   },
   "scripts": {
     "test": "mocha --bail --exit --timeout 15000 test/index.js",
