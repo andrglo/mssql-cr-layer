@@ -32,13 +32,42 @@ jobs:
       - run:
           name: Waiting for mssql to be ready
           command: |
-            for i in `seq 1 10`;
-            do
-              nc -z localhost 1433 && echo Success && exit 0
-              echo -n .
-              sleep 1
-            done
-            echo Failed waiting for mssql && exit 1
+            # An open port is not a ready server: sa logins and CREATE DATABASE
+            # still fail for some seconds, so probe with both
+            cat > /tmp/wait-mssql.js \<<'EOF'
+            const mssql = require(process.cwd() + '/node_modules/mssql')
+            const config = {
+              user: 'sa',
+              password: process.env.MSSQL_PASSWORD,
+              server: 'localhost',
+              options: {encrypt: false, trustServerCertificate: true}
+            }
+            const probe = async () => {
+              const pool = await new mssql.ConnectionPool(config).connect()
+              try {
+                await pool.request().query('CREATE DATABASE [ci-ready-probe]')
+                await pool.request().query('DROP DATABASE [ci-ready-probe]')
+              } finally {
+                await pool.close()
+              }
+            }
+            const run = async () => {
+              for (let i = 1; i <= 45; i++) {
+                try {
+                  await probe()
+                  console.log(`mssql ready at try ${i}`)
+                  process.exit(0)
+                } catch (err) {
+                  console.log(`try ${i}: ${err.message}`)
+                  await new Promise(resolve => setTimeout(resolve, 2000))
+                }
+              }
+              console.log('Failed waiting for mssql')
+              process.exit(1)
+            }
+            run()
+            EOF
+            node /tmp/wait-mssql.js
       - run:
           name: Tests
           command: |
