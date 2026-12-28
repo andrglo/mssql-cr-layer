@@ -32,8 +32,9 @@ jobs:
       - run:
           name: Waiting for mssql to be ready
           command: |
-            # An open port is not a ready server: sa logins and CREATE DATABASE
-            # still fail for some seconds, so probe with both
+            # An open port is not a ready server: logins, CREATE DATABASE and
+            # ALTER DATABASE still fail for some seconds. Probe with what the
+            # suite does first, until it works three times in a row
             cat > /tmp/wait-mssql.js \<<'EOF'
             const mssql = require(process.cwd() + '/node_modules/mssql')
             const config = {
@@ -45,22 +46,29 @@ jobs:
             const probe = async () => {
               const pool = await new mssql.ConnectionPool(config).connect()
               try {
-                await pool.request().query('CREATE DATABASE [ci-ready-probe]')
-                await pool.request().query('DROP DATABASE [ci-ready-probe]')
+                await pool.request().query(`
+                  IF DB_ID('ci-ready-probe') IS NOT NULL DROP DATABASE [ci-ready-probe];
+                  CREATE DATABASE [ci-ready-probe];
+                  ALTER DATABASE [ci-ready-probe] SET ALLOW_SNAPSHOT_ISOLATION ON;
+                  ALTER DATABASE [ci-ready-probe] SET READ_COMMITTED_SNAPSHOT ON;
+                  DROP DATABASE [ci-ready-probe]`)
               } finally {
                 await pool.close()
               }
             }
             const run = async () => {
-              for (let i = 1; i <= 45; i++) {
+              let inARow = 0
+              for (let i = 1; i <= 60; i++) {
                 try {
                   await probe()
-                  console.log(`mssql ready at try ${i}`)
-                  process.exit(0)
+                  console.log(`try ${i}: ok`)
+                  if (++inARow === 3) process.exit(0)
                 } catch (err) {
-                  console.log(`try ${i}: ${err.message}`)
-                  await new Promise(resolve => setTimeout(resolve, 2000))
+                  inARow = 0
+                  const causes = (err.precedingErrors || []).map(e => e.message)
+                  console.log(`try ${i}: ${[...causes, err.message].join(' | ')}`)
                 }
+                await new Promise(resolve => setTimeout(resolve, 2000))
               }
               console.log('Failed waiting for mssql')
               process.exit(1)
