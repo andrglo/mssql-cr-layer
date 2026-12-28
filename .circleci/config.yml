@@ -32,9 +32,10 @@ jobs:
       - run:
           name: Waiting for mssql to be ready
           command: |
-            # An open port is not a ready server: logins, CREATE DATABASE and
-            # ALTER DATABASE still fail for some seconds. Probe with what the
-            # suite does first, until it works three times in a row
+            # An open port is not a ready server: with MSSQL_COLLATION set, a new
+            # server accepts logins while it still rebuilds the system databases
+            # to that collation, and a CREATE DATABASE in that window makes it shut
+            # down. So only read here, until the collation is the one asked for
             cat > /tmp/wait-mssql.js \<<'EOF'
             const mssql = require(process.cwd() + '/node_modules/mssql')
             const config = {
@@ -43,32 +44,25 @@ jobs:
               server: 'localhost',
               options: {encrypt: false, trustServerCertificate: true}
             }
-            const probe = async () => {
+            const readCollation = async () => {
               const pool = await new mssql.ConnectionPool(config).connect()
               try {
-                await pool.request().query(`
-                  IF DB_ID('ci-ready-probe') IS NOT NULL DROP DATABASE [ci-ready-probe];
-                  CREATE DATABASE [ci-ready-probe];
-                  ALTER DATABASE [ci-ready-probe] SET ALLOW_SNAPSHOT_ISOLATION ON;
-                  ALTER DATABASE [ci-ready-probe] SET READ_COMMITTED_SNAPSHOT ON;
-                  DROP DATABASE [ci-ready-probe]`)
+                const {recordset} = await pool
+                  .request()
+                  .query("SELECT CAST(SERVERPROPERTY('Collation') AS varchar(128)) AS name")
+                return recordset[0].name
               } finally {
                 await pool.close()
               }
             }
             const run = async () => {
               let inARow = 0
-              for (let i = 1; i <= 60; i++) {
-                try {
-                  await probe()
-                  console.log(`try ${i}: ok`)
-                  if (++inARow === 3) process.exit(0)
-                } catch (err) {
-                  inARow = 0
-                  const causes = (err.precedingErrors || []).map(e => e.message)
-                  console.log(`try ${i}: ${[...causes, err.message].join(' | ')}`)
-                }
-                await new Promise(resolve => setTimeout(resolve, 2000))
+              for (let i = 1; i <= 90; i++) {
+                const state = await readCollation().catch(err => err.message)
+                console.log(`try ${i}: ${state}`)
+                inARow = state === 'Latin1_General_CI_AI' ? inARow + 1 : 0
+                if (inARow === 3) process.exit(0)
+                await new Promise(resolve => setTimeout(resolve, 1000))
               }
               console.log('Failed waiting for mssql')
               process.exit(1)
